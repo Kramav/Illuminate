@@ -16,7 +16,7 @@ import { buildDoc, normalize, tidy } from './doc.js';
  * Bumped whenever extraction changes what `slides.json` holds, so a lecture extracted by an older
  * version is reported stale rather than silently mixed with newer ones.
  */
-export const EXTRACTOR_VERSION = 5;
+export const EXTRACTOR_VERSION = 6;
 
 /** Below this much text, a slide is a picture with a caption at best, whatever else it holds. */
 const LITTLE_TEXT = 40;
@@ -50,7 +50,7 @@ export function classify(slide) {
   // Thresholds rather than any-at-all: a single underline or one "x" label is decoration, two
   // strokes or five labels are a drawing whose meaning is in where they sit.
   if (v.groups || v.connectors || v.drawn >= 2 || v.labels >= 5) reasons.push('diagram');
-  const text = [slide.title, ...slide.lines.map((l) => l.text)].join(' ').trim();
+  const text = [slide.title, ...slide.lines.filter((l) => !l.equation).map((l) => l.text)].join(' ').trim();
   if (text.length < LITTLE_TEXT) reasons.push('little-text');
   return reasons;
 }
@@ -94,7 +94,12 @@ export function buildLecture({ source, sha256, sections, lecture }) {
       number: raw.number ?? i + 1,
       title: clean.title,
       hidden: Boolean(raw.hidden),
-      lines: clean.lines.map((l) => ({ text: scriptedText(l), level: l.level ?? 0 })),
+      // A PDF lecture marks where each display equation stood (see `readPdfSlides`); the marker
+      // rides on the line's run, which is the part of a line that cleaning carries through intact.
+      lines: clean.lines.map((l) => {
+        const equation = l.runs?.[0]?.equation;
+        return { text: scriptedText(l), level: l.level ?? 0, ...(equation ? { equation } : {}) };
+      }),
       notes: String(raw.notes ?? '').split(/\r?\n/).map(tidy).filter(Boolean),
       visuals: raw.visuals ?? {},
     };
@@ -125,6 +130,10 @@ export const equationPath = (n, k) => `images/${slideId(n)}-eq${k}.png`;
  * what the model reads and what it must write back are the same token. A slide that needs an image
  * says so and why, with the path, and lists its equation crops individually — an equation is the
  * one thing most worth reading at full size and least possible to recover from the text.
+ *
+ * An equation whose place in the text is known (a PDF lecture's) is listed there, between the prose
+ * before and after it, because a derivation read out of order is a different derivation. The rest
+ * (a .pptx's, which are objects beside the text rather than in it) are listed at the end.
  */
 export function slidesMarkdown(lecture) {
   const out = [
@@ -136,10 +145,16 @@ export function slidesMarkdown(lecture) {
   ];
   for (const s of lecture.slides) {
     out.push(`## s${s.number}${s.title ? ` · ${s.title}` : ''}${s.hidden ? ' (hidden)' : ''}`, '');
+    const inline = new Set();
     // A scatter plot drawn in text boxes is seventy lines of "X". Repeats are collapsed to one line
     // with a count, so the reader sees the label once and the slide's prose stays findable.
     for (let i = 0; i < s.lines.length; i++) {
       const line = s.lines[i];
+      if (line.equation) {
+        inline.add(line.equation);
+        out.push(`${'  '.repeat(line.level)}- [equation ${line.equation} → ${equationPath(s.number, line.equation)}]`);
+        continue;
+      }
       let j = i;
       while (j + 1 < s.lines.length && s.lines[j + 1].text === line.text && s.lines[j + 1].level === line.level) j++;
       // A tab-joined line is a table row or a column gutter; a pipe reads as one in Markdown.
@@ -152,7 +167,7 @@ export function slidesMarkdown(lecture) {
     if (s.reasons.length) {
       out.push('', `[image-needed: ${s.reasons.join(', ')} → ${imagePath(s.number)}]`);
       (s.visuals.equations ?? []).forEach((eq, k) => {
-        out.push(`[equation ${k + 1} (${eq.kind}) → ${equationPath(s.number, k + 1)}]`);
+        if (!inline.has(k + 1)) out.push(`[equation ${k + 1} (${eq.kind}) → ${equationPath(s.number, k + 1)}]`);
       });
     }
     out.push('');

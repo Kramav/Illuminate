@@ -14,7 +14,8 @@ the version on the first line whenever the format changes; `study.js status` the
 - Every slide marked `[image-needed: …]`: **open its image** (`images/s007.png`). The reason says
   what the text is missing.
 - Every `[equation k → images/s007-eqk.png]`: **read the formula from that crop**, not from the full
-  slide. These decks store equations as pictures, so the crop is the only source for the formula.
+  slide. A .pptx stores equations as pictures, and a PDF's equation text comes out in pieces, so
+  either way the crop is the only source for the formula.
 
 ### Rules
 

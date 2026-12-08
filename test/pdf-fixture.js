@@ -7,15 +7,17 @@
  * font, and a content stream of positioned `Tj` operators — which is what a text-layer PDF is once
  * you strip everything optional away.
  *
- * Uncompressed and single-font on purpose. Compression and embedded fonts are pdfjs's problem, not
- * ours, and a fixture that exercised them would be testing the dependency.
+ * Uncompressed, and every font referenced by name rather than embedded. Compression and embedded
+ * fonts are pdfjs's problem, not ours, and a fixture that exercised them would be testing the
+ * dependency. A run may name its font (`font: 'CMMI10'`), because the PDF lecture reader tells TeX's
+ * math fonts from its text fonts by name; everything else is Helvetica.
  */
 
 /** `(` `)` and `\` are the only characters that need escaping inside a PDF literal string. */
 const escape = (s) => String(s).replace(/([\\()])/g, '\\$1');
 
 /**
- * @param {Array<Array<{x: number, y: number, size?: number, text: string}>>} pages
+ * @param {Array<Array<{x: number, y: number, size?: number, text: string, font?: string} | {rect: number[]}>>} pages
  *        one array of positioned text runs per page, in PDF user space (origin bottom-left)
  */
 export function makePdf(pages) {
@@ -23,22 +25,28 @@ export function makePdf(pages) {
   const add = (body) => objects.push(body) && objects.length; // returns the 1-based object number
 
   // Object numbers are assigned up front because the page tree and its pages reference each other.
+  const fonts = ['Helvetica', ...new Set(pages.flat().filter((r) => !r.rect).map((r) => r.font).filter((f) => f && f !== 'Helvetica'))];
   const catalog = 1;
   const tree = 2;
-  const font = 3;
-  const firstPage = 4;
+  const firstFont = 3;
+  const firstPage = firstFont + fonts.length;
+  const fontKey = (name) => `F${fonts.indexOf(name ?? 'Helvetica') + 1}`;
+  const fontDict = fonts.map((name, i) => `/F${i + 1} ${firstFont + i} 0 R`).join(' ');
   const pageNums = pages.map((_, i) => firstPage + i * 2);
   const contentNums = pages.map((_, i) => firstPage + i * 2 + 1);
 
   add(`<< /Type /Catalog /Pages ${tree} 0 R >>`);
   add(`<< /Type /Pages /Kids [${pageNums.map((n) => `${n} 0 R`).join(' ')}] /Count ${pages.length} >>`);
-  add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+  for (const name of fonts) add(`<< /Type /Font /Subtype /Type1 /BaseFont /${name} >>`);
 
   pages.forEach((runs, i) => {
     add(`<< /Type /Page /Parent ${tree} 0 R /MediaBox [0 0 612 792] `
-      + `/Resources << /Font << /F1 ${font} 0 R >> >> /Contents ${contentNums[i]} 0 R >>`);
+      + `/Resources << /Font << ${fontDict} >> >> /Contents ${contentNums[i]} 0 R >>`);
     const stream = runs
-      .map((r) => `BT /F1 ${r.size ?? 12} Tf 1 0 0 1 ${r.x} ${r.y} Tm (${escape(r.text)}) Tj ET`)
+      // A run with `rect: [x, y, w, h]` is a filled rectangle instead of text: a header bar, a
+      // fraction rule, the frame of a figure.
+      .map((r) => (r.rect ? `${r.rect.join(' ')} re f`
+        : `BT /${fontKey(r.font)} ${r.size ?? 12} Tf 1 0 0 1 ${r.x} ${r.y} Tm (${escape(r.text)}) Tj ET`))
       .join('\n');
     add(`<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`);
   });

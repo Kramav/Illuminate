@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { readPdf } from '../src/pdf.js';
+import { readPdf, readPdfSlides } from '../src/pdf.js';
 import { buildDoc } from '../src/doc.js';
 import { extract } from '../src/cards.js';
 import { makePdf } from './pdf-fixture.js';
@@ -70,4 +70,99 @@ test('a PDF with no text layer says so instead of writing an empty deck', async 
     () => readPdf(makePdf([[{ x: 72, y: 700, text: 'x' }]])),
     /no text layer/,
   );
+});
+
+/* -------------------------------------------------------------------------- */
+/* Lecture slides                                                             */
+/* -------------------------------------------------------------------------- */
+
+const SIZE = 12;
+// The fixture writes latin1 in Helvetica's standard encoding, so the maths here is spelled with ASCII
+// operators; the reader treats `-` and `+` the way it treats `−` and `∞` in a real file.
+// A fraction, as TeX sets one: numerator and denominator a few points above and below the line the
+// formula sits on, each far enough off it to be grouped as a line of its own.
+const fraction = (x, y, left, top, bottom) => [
+  { x: x + 60, y: y + 8, text: top },
+  { x, y, text: left },
+  { x: x + 60, y: y - 8, text: bottom },
+];
+
+const derivationPage = [
+  { x: 72, y: 740, size: 20, text: 'How to find H(z)' },
+  { x: 72, y: 700, text: 'Partial fractions give the analog response' },
+  ...fraction(150, 660, 'H(s) =', 'Ak', 's - sk'),
+  { x: 72, y: 620, text: 'and each pole maps to the z-plane' },
+];
+
+test('slides: a display equation becomes a marker where it stood, with a box to crop', async () => {
+  const [page] = await readPdfSlides(makePdf([derivationPage]));
+  assert.equal(page.number, 1);
+  assert.equal(page.title, 'How to find H(z)');
+  assert.deepEqual(page.lines.map((l) => l.runs[0].text), [
+    'Partial fractions give the analog response',
+    '[equation 1, page 1]',
+    'and each pole maps to the z-plane',
+  ]);
+  assert.equal(page.lines[1].runs[0].equation, 1);
+
+  const [eq] = page.visuals.equations;
+  assert.equal(page.visuals.equations.length, 1);
+  assert.equal(eq.kind, 'display');
+  assert.match(eq.text, /Ak\nH\(s\) =\ns - sk/, 'what the lines read as is kept beside the box');
+  // The box spans the three lines (y 652–668 in a 792pt page, measured from the top) and nothing else.
+  assert.ok(eq.box.y < (792 - 668) / 792 && eq.box.y + eq.box.h > (792 - 652) / 792, JSON.stringify(eq.box));
+  assert.ok(eq.box.y > (792 - 700) / 792, 'the prose line above was swallowed into the box');
+  assert.ok(eq.box.x <= 150 / 612 && eq.box.x + eq.box.w > 210 / 612, JSON.stringify(eq.box));
+});
+
+test('slides: a sentence with a fraction set into it keeps its text, and is inside the crop', async () => {
+  const [page] = await readPdfSlides(makePdf([[
+    { x: 72, y: 740, size: 20, text: 'Example' },
+    ...fraction(72, 692, 'Given H(s) =      , find h(n) and H(z).', 's + a', '(s + a)2 + b2'),
+  ]]));
+  const text = page.lines.map((l) => l.runs[0].text);
+  assert.equal(text.length, 2, text.join(' / '));
+  assert.equal(text[0], '[equation 1, page 1]');
+  // The gap the fraction leaves in the sentence is wide enough to be read as a column break.
+  assert.match(text[1], /^Given H\(s\) =\s+, find h\(n\) and H\(z\)\.$/);
+  assert.ok(page.visuals.equations[0].box.x <= 72 / 612, 'the sentence half of the formula was left out of the crop');
+});
+
+test('slides: page numbers, dates, labels and a wrapped tail are not equations', async () => {
+  const [page] = await readPdfSlides(makePdf([[
+    { x: 72, y: 700, text: '2. Non-causal (causal IIR only extends to' },
+    { x: 72, y: 684, text: '+ 1 )' },
+    { x: 72, y: 600, text: 'Nov, 2025' },
+    { x: 72, y: 500, text: 'Ak' },
+    // Three digits: a short page number is already too short to be an equation, a long one is not.
+    { x: 540, y: 40, text: '112 / 140' },
+  ]]));
+  assert.deepEqual(page.visuals.equations, []);
+  assert.ok(page.lines.some((l) => l.runs[0].text === '+ 1 )'), 'the tail of a sentence lost its text');
+});
+
+test('slides: letters set in a TeX math font are maths; the same letters in a text font are not', async () => {
+  const line = (font) => [{ x: 72, y: 700, text: 'Signals and systems overview' }, { x: 72, y: 660, text: 'x y z w v u', font }];
+  const [math, text] = await readPdfSlides(makePdf([line('CMMI10'), line('Helvetica')]));
+  assert.equal(math.visuals.equations.length, 1);
+  assert.equal(text.visuals.equations.length, 0);
+});
+
+test('slides: a drawn figure counts, a theme\'s header bar and a fraction rule do not', async () => {
+  const bar = { rect: [0, 760, 612, 32] };
+  const plain = [bar, { x: 72, y: 700, text: 'Plain slide with some words on it' }];
+  const [first, figure] = await readPdfSlides(makePdf([plain, [
+    ...plain,
+    { rect: [100, 300, 150, 100] }, { rect: [300, 300, 150, 100] }, // two framed plots
+    { rect: [72, 600, 200, 0.5] }, // a rule: one-dimensional
+  ], plain]));
+  assert.equal(first.visuals.drawn, 0);
+  assert.equal(figure.visuals.drawn, 2);
+});
+
+test('slides: the card reader is unchanged — no markers, the equation\'s lines left for the rules', async () => {
+  const [page] = await readPdf(makePdf([derivationPage]));
+  const text = page.lines.map((l) => l.runs[0].text);
+  assert.ok(!text.some((t) => t.includes('[equation')), text.join(' / '));
+  assert.ok(text.includes('H(s) ='));
 });

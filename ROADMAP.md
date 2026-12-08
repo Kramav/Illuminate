@@ -607,7 +607,7 @@ to 1.0.10. 1.0.12 was hours old when this was written.
   finds misread formulas.
 - **OMML → LaTeX** for native Office Math. It's flagged so the slide goes to an image, but not read.
   Build it when a deck uses native equations.
-- **PDF and .docx inputs to `study.js`.** Lectures for this course arrive as .pptx.
+- **.docx input to `study.js`.** Lectures arrive as slides. (PDF input shipped in round eight.)
 
 [mathtype_to_mathml]: https://github.com/jure/mathtype_to_mathml
 
@@ -644,3 +644,49 @@ prototype.
 5. **OMML → LaTeX**, only if a deck turns up using native equations.
 
 Not doing, unchanged: npm publishing, contributor docs, OCR, PDF bold detection, zip64. Added: **a second implementation of the rules for the GUI** — it shells out to the CLI.
+
+---
+
+# Round eight — PDF lectures in `study.js`
+
+The first PDF course: a DSP lecture (69 pages, LaTeX Beamer) that came in as a PDF. The card
+pipeline on it was scored by hand first: 149 cards, about 10 readable (~6%). Most were display
+equations shredded line by line: a fraction's numerator, main line and denominator sit at three
+heights and come out as three lines (`2 1−z−1` / `T 1+z`). Flashcards built from text can't carry
+those. A study sheet with the formula read from a crop can.
+
+## Shipped
+
+- [x] **`study.js build` takes `.pdf`.** Page N is slide N. `readPdfSlides` in [pdf.js](src/pdf.js)
+  returns the same section shape the .pptx reader does, so `buildLecture`, notes, coverage, review
+  and the merge are unchanged.
+- [x] **Display equations found by shape.** Each line is read as maths, fragment or prose: words
+  are counted only in text fonts, and maths shows up as TeX/Cambria/MathType math fonts, operators,
+  Greek, or digits with no word beside them. Close runs of maths become one equation, plus any
+  sentence a fraction is set into. Checked by rendering the crops of the real deck and reading them:
+  sums with limits, nested fractions, square roots and a full design derivation all come out whole.
+  On that deck: 97 equations on 60 of 69 slides.
+- [x] **Equations in reading order.** The formula's pieces leave `slides.md`, and
+  `[equation k → crop]` takes their place, between the prose before and after. The pieces stay in
+  `slides.json` (`visuals.equations[].text`) for searching.
+- [x] **Pictures and drawn figures** are counted against the deck's median, so a theme's header bar
+  and logo are decoration. Fraction bars and table rules are one-dimensional and don't count.
+- [x] **No LibreOffice for a PDF.** It's looked for only when a .pptx is in the run.
+- [x] **Crops are redone when the boxes found change**, recorded as `render.boxes` in the manifest.
+  A .pptx's boxes come from the deck, but a PDF's come from the reader, so a better reader has to
+  invalidate old crops even when the file is unchanged. Extractor version 5 → 6.
+- [x] Tests: synthetic PDFs (the fixture now takes a font name per run and filled rectangles) for a
+  stacked fraction, a fraction inside a sentence, things that aren't equations (page numbers, a
+  date, a label, a wrapped tail), math-font recognition, figure vs decoration, and the card reader
+  left unchanged. Each check was confirmed to fail when its logic is removed. Plus a CLI run that
+  renders a PDF lecture with LibreOffice hidden. Card output on both real PDFs is byte-identical to
+  before.
+
+## Next
+
+1. **Card readability on PDFs**, scored against hand grades of the DSP deck kept in `TestBank/`
+   (gitignored): join wrapped definition lines, reject equation fragments as cards (the line kinds
+   above already do that), add the slide title to fronts that need it, and split pages into columns
+   before forming lines (the two-column practice exam).
+2. **Overlay detection** for Beamer `pause` decks: consecutive pages where each one's text contains
+   the previous one's could be marked as reveal steps, like hidden slides.

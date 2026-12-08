@@ -170,6 +170,7 @@ the half of that pipeline that can be computed instead of judged:
 
 ```sh
 node study.js build E:\Slides\*.pptx --out E:\Slides\illuminate-out   # extract + render each lecture
+node study.js build E:\Slides\*.pdf  --out E:\Slides\illuminate-out   # PDF lectures too, no LibreOffice
 node study.js status E:\Slides\illuminate-out                         # what is done, what is stale
 ```
 
@@ -191,7 +192,7 @@ excludes `out/`, `*.pptx`, `*.pdf` and `*.png`.
 
 **Resuming.** Every stage records what it was built from, and a stage whose inputs haven't changed is
 skipped. That covers the deck's SHA-256, the extractor and renderer versions, and the template
-version stamped into each `notes.md`. Change one deck and only that lecture is redone, and its notes
+version stamped into each `notes.md`, plus the equation boxes each render cropped. Change one deck and only that lecture is redone, and its notes
 are reported stale. `--force` redoes everything named.
 
 **What the reader recovers that it used to drop.** These were all found in real lecture decks:
@@ -204,7 +205,23 @@ are reported stale. `--force` redoes everything named.
 - **Equation objects** (Equation Editor 3.0, MathType) are counted and cropped. PowerPoint's fallback
   copy of each object is ignored, so equations aren't counted twice and text isn't read twice.
 
-**Rendering needs LibreOffice** (a portable folder is fine). It's found from `--soffice`, then
+**PDF lectures** (a LaTeX Beamer deck, a deck someone exported) are read page by page, each page one
+slide. A PDF keeps no equation objects, and a typeset formula comes out of its text layer in pieces:
+the numerator, the main line and the denominator are each set at a different height, and each one
+becomes a line like `2 1−z−1`. So the reader finds each **display equation** by its shape: lines
+of maths (TeX's math fonts, operators, Greek), close together, plus any sentence a fraction is set
+into. It takes the formula's pieces out of `slides.md`, puts `[equation k → images/s010-eqk.png]` in
+the place where it stood, and records its box so it gets cropped like a PowerPoint equation. A
+sentence inside a formula's box keeps its text. Pictures and drawn figures are counted against the
+deck's median, so a theme's header bar and logo don't count. The renderer draws the PDF directly,
+so no LibreOffice is needed. Crops are redone whenever the boxes found change, even if the file
+hasn't.
+
+Known limits: a Beamer deck built with overlays (`\pause`) has one page per reveal step, and each is
+its own slide, so cite the fullest one and skip the rest. A scanned PDF has no text layer and is
+refused.
+
+**Rendering a .pptx needs LibreOffice** (a portable folder is fine). It's found from `--soffice`, then
 `ILLUMINATE_SOFFICE`, then `PATH` and the usual install locations. LibreOffice's default PDF export
 leaves hidden slides out; we turn that off, and refuse to render if the page count doesn't match the
 slide count. `--no-render` gives text only.

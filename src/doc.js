@@ -22,6 +22,9 @@ const FURNITURE = [
   /^\s*$/,
 ];
 
+/** A page number, a "3 / 40", a copyright line: furniture of the page, not its content. */
+export const isFurniture = (text) => FURNITURE.some((re) => re.test(tidy(text)));
+
 /** Spaces collapse; tabs survive, because a tab is a column separator worth reading later. */
 export const tidy = (s) => String(s).replace(/[  \r\n]+/g, ' ').replace(/[ ]*\t[ ]*/g, '\t').trim();
 

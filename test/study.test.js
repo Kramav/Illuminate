@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import { readPptx } from '../src/pptx.js';
+import { readPdfSlides } from '../src/pdf.js';
 import { decodeSymbol, symbolChar } from '../src/symbol.js';
 import {
   buildLecture, classify, lectureNumber, slidesMarkdown, parseCitations, coverage, preservation,
@@ -18,6 +19,7 @@ import {
 } from '../src/study.js';
 import { lectureReview, sheetReview } from '../src/review.js';
 import { lectureDeck } from './helpers.js';
+import { makePdf } from './pdf-fixture.js';
 
 const lecture = () => buildLecture({
   source: 'Lecture7_Optimisation.pptx',
@@ -194,4 +196,27 @@ test('study: loose strokes or a crowd of labels make a slide a diagram; one of e
   assert.deepEqual(slide({ drawn: 2 }), ['diagram']);
   assert.deepEqual(slide({ labels: 5 }), ['diagram']);
   assert.deepEqual(slide({ drawn: 1, labels: 4 }), []);
+});
+
+test('study: a PDF lecture reads in order, each equation listed where it stood and not again', async () => {
+  // A numerator, the line it sits over, a denominator — the shape TeX gives a fraction.
+  const pdf = makePdf([[
+    { x: 72, y: 740, size: 20, text: 'Impulse invariance' },
+    { x: 72, y: 700, text: 'Partial fractions give the analog response' },
+    { x: 210, y: 668, text: 'Ak' }, { x: 150, y: 660, text: 'H(s) =' }, { x: 210, y: 652, text: 's - sk' },
+    { x: 72, y: 620, text: 'and each pole maps to the z-plane' },
+  ], [
+    { x: 72, y: 740, size: 20, text: 'Why FIR filters' },
+    { x: 72, y: 700, text: 'They are inherently stable and can have linear phase' },
+  ]]);
+  const L = buildLecture({ source: 'dsp_lecture10.pdf', sha256: 'ef'.repeat(32), sections: await readPdfSlides(pdf) });
+  assert.equal(L.lecture, 10);
+  assert.deepEqual(L.slides.map((s) => s.reasons), [['equation'], []]);
+  assert.deepEqual(L.slides[0].lines[1], { text: '[equation 1, page 1]', level: 0, equation: 1 });
+
+  const md = slidesMarkdown(L);
+  assert.match(md, /- Partial fractions give the analog response\n- \[equation 1 → images\/s001-eq1\.png\]\n- and each pole/);
+  assert.equal(md.match(/s001-eq1\.png/g).length, 1, 'the equation was listed twice');
+  assert.match(md, /\[image-needed: equation → images\/s001\.png\]/);
+  assert.ok(!md.includes('s - sk'), 'the shredded formula text was shown as if it were readable');
 });

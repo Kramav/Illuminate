@@ -10,3 +10,4 @@ out/
 *.png
 src-tauri/target/
 src-tauri/gen/
+TestBank/

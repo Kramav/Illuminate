@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * The study-sheet command line: slides in, a folder per lecture out, ready for notes to be written
- * against and checked.
+ * against and checked. A lecture is a .pptx deck or a PDF of one (a LaTeX Beamer deck, a deck someone
+ * exported); a PDF needs no LibreOffice, since it is already what the renderer draws from.
  *
  * Every stage writes files and records what it was made from, so any stage of any lecture can be
  * re-run alone — and a stage whose inputs have not changed is skipped. Only this file touches the
@@ -10,7 +11,7 @@
  *   <out>/<lecture>/manifest.json   what each stage was built from (hashes and versions)
  *   <out>/<lecture>/slides.json     the extracted lecture
  *   <out>/<lecture>/slides.md       what the note-writer reads
- *   <out>/<lecture>/deck.pdf        LibreOffice's rendering of the deck
+ *   <out>/<lecture>/deck.pdf        LibreOffice's rendering of a .pptx deck (a PDF lecture is its own)
  *   <out>/<lecture>/images/         s007.png per slide, s007-eq1.png per equation
  *   <out>/<lecture>/notes.md        written from TEMPLATE.md — not by this tool
  *   <out>/<lecture>/unread.md       slides the notes could not interpret — not by this tool
@@ -28,6 +29,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 
 import { readPptx } from './src/pptx.js';
+import { readPdfSlides } from './src/pdf.js';
 import { slugify } from './src/doc.js';
 import {
   EXTRACTOR_VERSION, buildLecture, slidesMarkdown, coverage, preservation, conceptIndex, indexMarkdown,
@@ -42,8 +44,8 @@ const USAGE = `
 study — turn lecture decks into a folder per lecture, ready for notes, and check the notes
 
   node study.js build <decks...> --out <dir> [--force] [--no-render] [--soffice <path>]
-      extract each deck (slides.json, slides.md) and render its slides and equations to PNG;
-      stages whose inputs are unchanged are skipped, --force redoes them
+      extract each deck (.pptx or .pdf) to slides.json and slides.md, and render its slides and
+      equations to PNG; stages whose inputs are unchanged are skipped, --force redoes them
   node study.js status <dir>              one line per lecture: what is done, what is stale
   node study.js coverage <dir> [lecture...]
       every slide cited or listed as skipped, every citation real; exits 1 if not
@@ -53,8 +55,8 @@ study — turn lecture decks into a folder per lecture, ready for notes, and che
   node study.js review <dir> --sheet      review.html for study-sheet.md
   node study.js stamp <dir> <lecture>     print the line notes.md must start with
 
-  Rendering needs LibreOffice. It is found from --soffice, then $ILLUMINATE_SOFFICE, then PATH,
-  then the usual install locations.
+  Rendering a .pptx needs LibreOffice. It is found from --soffice, then $ILLUMINATE_SOFFICE, then
+  PATH, then the usual install locations. A .pdf lecture renders without it.
 `.trim();
 
 const TEMPLATE_PATH = new URL('./TEMPLATE.md', import.meta.url);
@@ -160,15 +162,26 @@ async function toPdf(soffice, deck) {
 /* build                                                                      */
 /* -------------------------------------------------------------------------- */
 
+/** How each kind of lecture is read into sections. */
+const READERS = {
+  '.pptx': (bytes) => readPptx(bytes),
+  '.pdf': (bytes) => readPdfSlides(bytes),
+};
+
 async function build(decks, { out, force, render, soffice }) {
   if (!out) throw new Error('build needs --out <dir> — keep it outside the repository; it holds course material');
-  if (!decks.length) throw new Error('build needs at least one .pptx');
-  const sofficePath = render ? findSoffice(soffice) : null;
+  if (!decks.length) throw new Error('build needs at least one .pptx or .pdf');
+  for (const deck of decks) {
+    if (!READERS[extname(deck).toLowerCase()]) throw new Error(`${deck}: only .pptx and .pdf lectures are supported here`);
+    if (!existsSync(deck)) throw new Error(`no such file: ${deck}`);
+  }
+  // Looked for up front, before any work, but only when a .pptx is in the run: a PDF lecture is
+  // already what the renderer draws from.
+  const sofficePath = render && decks.some((d) => extname(d).toLowerCase() === '.pptx') ? findSoffice(soffice) : null;
   const numbers = new Map();
 
   for (const deck of decks) {
-    if (extname(deck).toLowerCase() !== '.pptx') throw new Error(`${deck}: only .pptx decks are supported here`);
-    if (!existsSync(deck)) throw new Error(`no such file: ${deck}`);
+    const isPdf = extname(deck).toLowerCase() === '.pdf';
     const bytes = readFileSync(deck);
     const hash = sha256(bytes);
     const dir = join(out, slugify(basename(deck)));
@@ -182,13 +195,14 @@ async function build(decks, { out, force, render, soffice }) {
     if (extracted && !force) {
       say(`extract current (${lecture.slides.length} slides)`);
     } else {
-      lecture = buildLecture({ source: basename(deck), sha256: hash, sections: readPptx(bytes) });
+      lecture = buildLecture({ source: basename(deck), sha256: hash, sections: await READERS[extname(deck).toLowerCase()](bytes) });
       writeAtomic(join(dir, 'slides.json'), `${JSON.stringify(lecture, null, 1)}\n`);
       writeAtomic(join(dir, 'slides.md'), slidesMarkdown(lecture));
       manifest.source = resolve(deck);
       manifest.extract = { sha256: hash, version: EXTRACTOR_VERSION, slides: lecture.slides.length };
-      // The render is left alone: it depends on the deck's bytes and the renderer, both of which it
-      // records, not on how the text was read — so a re-extraction of an unchanged deck keeps it.
+      // The render is left alone: it depends on the deck's bytes, the renderer and the equation
+      // boxes, all of which it records, not on how the text was read — so a re-extraction that
+      // leaves those alone keeps it.
       writeAtomic(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
       const needing = lecture.slides.filter((s) => s.reasons.length).length;
       say(`extracted ${lecture.slides.length} slides, ${needing} need an image`);
@@ -204,20 +218,27 @@ async function build(decks, { out, force, render, soffice }) {
     // Render.
     const expected = lecture.slides.flatMap((s) => [imagePath(s.number),
       ...(s.visuals.equations ?? []).map((eq, k) => (eq.box ? equationPath(s.number, k + 1) : null)).filter(Boolean)]);
+    // A .pptx's boxes are in the deck, but a PDF's are found by the reader, so a reader that finds
+    // them differently makes the crops stale even when the file has not changed. A render recorded
+    // before boxes were tracked is taken as matching: it can only be a .pptx's, whose boxes did not move.
+    const boxes = sha256(JSON.stringify(lecture.slides.map((s) => (s.visuals.equations ?? []).map((eq) => eq.box))));
     const rendered = manifest.render?.sha256 === hash && manifest.render?.version === RENDER_VERSION
+      && (manifest.render.boxes ?? boxes) === boxes
       && expected.every((p) => existsSync(join(dir, p)));
     if (rendered && !force) {
       say('render current');
       continue;
     }
-    say('rendering with LibreOffice…');
-    const pdf = await toPdf(sofficePath, deck);
+    say(isPdf ? 'rendering…' : 'rendering with LibreOffice…');
+    const pdf = isPdf ? bytes : await toPdf(sofficePath, deck);
     const pages = await pageCount(pdf);
     if (pages !== lecture.slides.length) {
       throw new Error(`${basename(deck)}: the PDF has ${pages} pages for ${lecture.slides.length} slides — `
         + 'slide images would not line up with slide numbers, so nothing was rendered');
     }
-    writeAtomic(join(dir, 'deck.pdf'), pdf);
+    // A PDF lecture is already on disk where the manifest says; a copy would only be a second
+    // thing to go stale.
+    if (!isPdf) writeAtomic(join(dir, 'deck.pdf'), pdf);
     rmSync(join(dir, 'images'), { recursive: true, force: true });
     mkdirSync(join(dir, 'images'), { recursive: true });
     let crops = 0;
@@ -228,7 +249,7 @@ async function build(decks, { out, force, render, soffice }) {
         if (eq) crops++;
       });
     }
-    manifest.render = { sha256: hash, version: RENDER_VERSION, pages, crops };
+    manifest.render = { sha256: hash, version: RENDER_VERSION, boxes, pages, crops };
     writeAtomic(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
     say(`rendered ${pages} slides and ${crops} equation crops`);
   }
